@@ -135,7 +135,7 @@ SH
 
   [ "$status" -eq 0 ]
   [ -f "$(shell_rc_path)" ]
-  [[ "$output" == *"created"* ]]
+  [[ "$output" == *"creating"* ]]
   [[ "$output" == *"$(shell_rc_path)"* ]]
   for key in $(proxy_keys); do
     grep -qE "^export ${key}=\"" "$(shell_rc_path)"

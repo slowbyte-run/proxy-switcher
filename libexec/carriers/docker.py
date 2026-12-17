@@ -26,7 +26,10 @@ import json
 import os
 import shutil
 import subprocess
+from dataclasses import replace
 from urllib.parse import urlsplit, urlunsplit
+
+from proxy_common import Action
 
 from .model import Carrier, CarrierError, CarrierWarning
 
@@ -41,10 +44,10 @@ UNMANAGED_KEYS = ("allProxy", "ftpProxy")
 DOCKER_TIMEOUT_SECONDS = 3.0
 
 
-def resolve(context) -> str:
+def resolve(paths) -> str:
     directory = os.environ.get("DOCKER_CONFIG")
     if not directory:
-        directory = os.path.join(context.home, ".docker")
+        directory = os.path.join(paths.home, ".docker")
     return os.path.join(os.path.expanduser(directory), "config.json")
 
 
@@ -63,7 +66,9 @@ def read_state(path: str) -> str:
     return "on" if all(default.get(key) for key in KEYS) else "off"
 
 
-def render_on(text: str, context) -> str:
+def prepare(context, action, text, facts):
+    if action is not Action.ON:
+        return facts
     endpoint, problem = _container_endpoint(context)
     if endpoint is None:
         # Leave the file alone: writing the host endpoint would point containers
@@ -71,17 +76,25 @@ def render_on(text: str, context) -> str:
         # this into a plan warning, so the switch still succeeds and --json
         # reports why nothing was written.
         raise CarrierWarning(problem)
-    document = _load(text)
-    proxies = document.setdefault("proxies", {})
-    _require_object(proxies, "proxies")
-    default = proxies.setdefault("default", {})
-    _require_object(default, "proxies.default")
-    for key in KEYS:
-        default[key] = endpoint
-    return _dump(document)
+    return replace(facts, container_endpoint=endpoint)
 
 
-def render_off(text: str, context, remove_region: bool = False) -> str:
+def render(action, text, facts):
+    if action is Action.ON:
+        if not facts.container_endpoint:
+            raise CarrierError("container endpoint was not resolved")
+        document = _load(text)
+        proxies = document.setdefault("proxies", {})
+        _require_object(proxies, "proxies")
+        default = proxies.setdefault("default", {})
+        _require_object(default, "proxies.default")
+        for key in KEYS:
+            default[key] = facts.container_endpoint
+        return _dump(document)
+    return _remove_keys(text)
+
+
+def _remove_keys(text: str) -> str:
     # Never delete the file: docker may have written auths into it after ``on``
     # created it. Removing the keys is the whole job.
     if not text.strip():
@@ -249,9 +262,8 @@ CARRIER = Carrier(
     note="new containers and builds only; pull goes through docker-daemon",
     resolve=resolve,
     read_state=read_state,
-    render_on=render_on,
-    render_off=render_off,
-    delete_created_file=False,
+    render=render,
+    prepare=prepare,
     default_mode=0o600,
     check_rendered=check_rendered,
     managed_fingerprint=managed_fingerprint,

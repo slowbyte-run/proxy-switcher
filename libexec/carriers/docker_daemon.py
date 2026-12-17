@@ -15,7 +15,7 @@ from .model import Carrier
 NAME = "docker-daemon"
 
 
-def resolve(context) -> str:
+def resolve(paths) -> str:
     return "/etc/docker/daemon.json"
 
 
@@ -23,11 +23,9 @@ def read_state(path: str) -> str:
     return State.UNMANAGED.value
 
 
-def render_on(text: str, context) -> str:
-    return text
-
-
-def render_off(text: str, context, remove_region: bool = False) -> str:
+def render(action, text, facts):
+    # Read-only: the carrier is never selected for a switch, so this is only
+    # here to satisfy the shared interface.
     return text
 
 
@@ -38,7 +36,6 @@ CARRIER = Carrier(
     note="read-only: pull/push need root and a daemon restart",
     resolve=resolve,
     read_state=read_state,
-    render_on=render_on,
-    render_off=render_off,
+    render=render,
     default_mode=0o644,
 )

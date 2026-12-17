@@ -2,9 +2,10 @@
 
 A carrier describes one place that holds proxy settings. It resolves its path,
 reads its current switch state, renders the file contents for ``on`` and
-``off``, and may run a hook after a successful write. The shared engine in
-``proxy_engine.py`` owns snapshots, conflict detection, atomic writes and the
-manifest; carriers know nothing about those.
+``off``, and may run a hook after a successful write or provide carrier-specific
+facts before rendering. The shared engine in ``proxy_engine.py`` owns snapshots,
+conflict detection, atomic writes and the manifest; carriers know nothing about
+those.
 """
 
 from __future__ import annotations
@@ -12,6 +13,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
+
+from proxy_common import Action
 
 
 class CarrierError(Exception):
@@ -33,27 +36,54 @@ class CarrierWarning(Exception):
 
 
 @dataclass(frozen=True)
+class Paths:
+    """The two directories a carrier resolves its file from.
+
+    One shape for both the switch engine and the read-only status view, so
+    ``resolve`` has an explicit interface instead of duck-typing two contexts.
+    """
+
+    home: str
+    config_home: str
+
+
+@dataclass(frozen=True)
+class RenderFacts:
+    """What a carrier needs to know to render on/off beyond the current text.
+
+    ``file_existed`` and ``region_existed`` describe the carrier before its
+    first switch: whether the file existed, and whether the managed region
+    already existed inside it. ``region_existed`` is ``None`` until ``prepare``
+    fills it from the text (or the engine falls back to ``file_existed``).
+    """
+
+    endpoint: str
+    no_proxy: str
+    container_endpoint: str = ""
+    file_existed: bool = True
+    region_existed: bool | None = None
+
+
+@dataclass(frozen=True)
 class Carrier:
     name: str
     managed: bool
     tools: tuple[str, ...]
     note: str
-    resolve: Callable[[Any], str]
+    resolve: Callable[[Paths], str]
     read_state: Callable[[str], str]
-    render_on: Callable[..., str]
-    render_off: Callable[..., str]
+    # One entry for both actions: ``None`` means the file should not exist.
+    # Owns the carrier's off semantics (delete the file, remove the managed
+    # region, drop keys, or render the canonical no-proxy state).
+    render: Callable[[Action, str, RenderFacts], str | None]
+    # Optional: adjust the facts before rendering when the carrier needs
+    # something the engine cannot know (docker derives the container endpoint
+    # from the daemon; niri/ssh/npm/pnpm record whether their region existed).
+    prepare: Callable[[Any, Action, str, RenderFacts], RenderFacts] | None = None
     after_write: Callable[[Any], bool] | None = None
     # Shown instead of ``note`` while the carrier is off (for consequences that
     # only apply to the off state, such as ssh direct access being unreachable).
     note_off: str = ""
-    # Whether the carrier's managed region already existed in the original
-    # text. Only carriers that can create a new region (niri, ssh) need this;
-    # the others default to the whole file's existence.
-    region_exists: Callable[[str], bool] | None = None
-    # Whether ``off`` should delete a file that ``on`` created. The shell rc is
-    # the exception: its explicit ``unset`` lines are what override niri, so the
-    # file must stay even when it did not exist before ``on``.
-    delete_created_file: bool = True
     default_mode: int = 0o644
     # Rendered content can depend on something outside the file -- ssh shells
     # out to ``ncat``. Called with the text the carrier is about to write (or,

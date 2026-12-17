@@ -10,10 +10,10 @@ from __future__ import annotations
 import os
 import re
 import shutil
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from urllib.parse import urlsplit
 
-from proxy_common import line_ending
+from proxy_common import Action, line_ending
 
 from .model import Carrier
 
@@ -40,8 +40,8 @@ class _Block:
     end: int
 
 
-def resolve(context) -> str:
-    return os.path.join(context.home, ".ssh", "config")
+def resolve(paths) -> str:
+    return os.path.join(paths.home, ".ssh", "config")
 
 
 def _split_lines(text: str) -> list[_Line]:
@@ -137,8 +137,8 @@ def region_exists(text: str) -> bool:
     return _github_block(_split_lines(text)) is not None
 
 
-def _proxy_command(context) -> str:
-    endpoint = urlsplit(context.endpoint)
+def _proxy_command(facts) -> str:
+    endpoint = urlsplit(facts.endpoint)
     return f"ncat --proxy {endpoint.netloc} --proxy-type http %h %p"
 
 
@@ -240,13 +240,23 @@ def _remove_block(text: str) -> str:
     return _join(lines[:start] + lines[block.end :])
 
 
-def render_on(text: str, context) -> str:
-    return _render(text, _proxy_command(context))
+def prepare(context, action, text, facts):
+    if facts.region_existed is None:
+        return replace(facts, region_existed=region_exists(text))
+    return facts
 
 
-def render_off(text: str, context, remove_region: bool = False) -> str:
-    if remove_region:
-        return _remove_block(text)
+def render(action, text, facts):
+    if action is Action.ON:
+        return _render(text, _proxy_command(facts))
+    if not facts.file_existed:
+        return None
+    if not facts.region_existed:
+        # The host block was created by ``on``: remove it again. A file without
+        # the block is already off.
+        if region_exists(text):
+            return _remove_block(text)
+        return text
     return _render(text, PROXY_VALUE_NONE)
 
 
@@ -258,9 +268,8 @@ CARRIER = Carrier(
     note_off="GitHub SSH will connect directly; direct access is unreachable",
     resolve=resolve,
     read_state=read_state,
-    render_on=render_on,
-    render_off=render_off,
-    region_exists=region_exists,
+    render=render,
+    prepare=prepare,
     check_rendered=check_rendered,
     default_mode=0o600,
 )

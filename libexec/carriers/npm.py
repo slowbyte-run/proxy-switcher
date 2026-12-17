@@ -10,8 +10,9 @@ from __future__ import annotations
 
 import os
 import re
+from dataclasses import replace
 
-from proxy_common import line_ending, unquote
+from proxy_common import Action, line_ending, unquote
 
 from .model import Carrier
 
@@ -21,8 +22,8 @@ KEYS = ("proxy", "https-proxy", "noproxy")
 _ASSIGNMENT = re.compile(r"^\s*([^=\s][^=]*?)\s*=")
 
 
-def resolve(context) -> str:
-    return os.path.join(context.home, ".npmrc")
+def resolve(paths) -> str:
+    return os.path.join(paths.home, ".npmrc")
 
 
 def read_state(path: str) -> str:
@@ -54,11 +55,11 @@ def region_exists(text: str) -> bool:
     return False
 
 
-def _values(context) -> dict[str, str]:
+def _values(facts) -> dict[str, str]:
     return {
-        "proxy": context.endpoint,
-        "https-proxy": context.endpoint,
-        "noproxy": context.no_proxy,
+        "proxy": facts.endpoint,
+        "https-proxy": facts.endpoint,
+        "noproxy": facts.no_proxy,
     }
 
 
@@ -116,19 +117,17 @@ def _remove(text: str, keys: tuple[str, ...]) -> str:
     return "".join(kept)
 
 
-def render_on(text: str, context) -> str:
-    path = resolve(context)
-    if not os.path.exists(path):
-        # Progress detail, not a result: it goes to stderr through
-        # ``context.info`` so a ``--json`` document on stdout stays parseable.
-        if context.dry_run:
-            context.info(f"npm: {path} does not exist; it would be created")
-        else:
-            context.info(f"npm: {path} did not exist; creating it")
-    return _update(text, _values(context))
+def prepare(context, action, text, facts):
+    if facts.region_existed is None:
+        return replace(facts, region_existed=region_exists(text))
+    return facts
 
 
-def render_off(text: str, context, remove_region: bool = False) -> str:
+def render(action, text, facts):
+    if action is Action.ON:
+        return _update(text, _values(facts))
+    if not facts.file_existed:
+        return None
     return _remove(text, KEYS)
 
 
@@ -139,8 +138,7 @@ CARRIER = Carrier(
     note="npm and yarn v1 share this file",
     resolve=resolve,
     read_state=read_state,
-    render_on=render_on,
-    render_off=render_off,
-    region_exists=region_exists,
+    render=render,
+    prepare=prepare,
     default_mode=0o600,
 )
