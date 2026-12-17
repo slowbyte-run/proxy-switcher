@@ -23,11 +23,11 @@ import sys
 import tempfile
 import time
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 
 from carriers import get as get_carrier
-from carriers.model import CarrierError, CarrierWarning
+from carriers.model import CarrierError, CarrierWarning, Paths, RenderFacts
 from proxy_common import JSON_SCHEMA, Action, State
 
 MANIFEST_VERSION = 1
@@ -262,12 +262,31 @@ def _timestamp() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _original_region_existed(carrier, current: bytes | None) -> bool:
-    if current is None:
-        return False
-    if carrier.region_exists is None:
-        return True
-    return carrier.region_exists(current.decode("utf-8"))
+def _render_facts(
+    context: Context, entry: dict | None, current: bytes | None
+) -> RenderFacts:
+    """The facts a carrier needs beyond the current text.
+
+    ``file_existed`` and ``region_existed`` describe the carrier before its
+    first switch. With no manifest entry the carrier's managed region is
+    unknown here, so ``region_existed`` stays ``None`` until ``prepare`` fills
+    it from the text (or the engine falls back to ``file_existed``).
+    """
+    if entry is None:
+        return RenderFacts(
+            endpoint=context.endpoint,
+            no_proxy=context.no_proxy,
+            container_endpoint=context.container_endpoint,
+            file_existed=current is not None,
+            region_existed=None,
+        )
+    return RenderFacts(
+        endpoint=context.endpoint,
+        no_proxy=context.no_proxy,
+        container_endpoint=context.container_endpoint,
+        file_existed=entry.get("original_hash") is not None,
+        region_existed=entry.get("original_existed", current is not None),
+    )
 
 
 def select_carriers(context: Context, names: list[str]) -> tuple[list[str], list[str]]:
@@ -298,10 +317,11 @@ def select_carriers(context: Context, names: list[str]) -> tuple[list[str], list
 def resolve_action(context: Context, action: Action, selected: list[str]) -> Action:
     if action is not Action.TOGGLE:
         return action
+    paths = Paths(context.home, context.config_home)
     states = []
     for name in selected:
         carrier = get_carrier(name)
-        states.append(carrier.read_state(carrier.resolve(context)))
+        states.append(carrier.read_state(carrier.resolve(paths)))
     # Any carrier that is not fully on means "turn everything on".
     if all(state == State.ON for state in states):
         return Action.OFF
@@ -324,37 +344,21 @@ def _restore_bytes(name: str, entry: dict) -> bytes | None:
 
 
 def _target_bytes(
-    carrier, entry: dict | None, current: bytes | None, context: Context, action: Action
+    carrier, current: bytes | None, action: Action, text: str, facts: RenderFacts
 ) -> bytes | None:
-    """Return the bytes the carrier wants on disk for this action."""
-    if action is Action.RESTORE:
-        if entry is None:
-            raise EngineError("no snapshot to restore")
-        return _restore_bytes(carrier.name, entry)
+    """Return the bytes the carrier wants on disk for this action.
 
-    text = "" if current is None else current.decode("utf-8")
-    if action is Action.ON:
-        return carrier.render_on(text, context).encode("utf-8")
-
-    # Action.OFF: render the canonical no-proxy state. Never create a missing
-    # file, and remove a managed region that ``on`` created in the first place.
-    if current is None:
+    Which off means what -- deleting the file, removing a managed region created
+    by ``on``, dropping keys, or rendering the canonical no-proxy state -- lives
+    in the carrier's ``render``. The engine only enforces the shared rule that
+    ``off`` never creates a missing file.
+    """
+    if action is Action.OFF and current is None:
         return None
-    if entry is not None:
-        if entry.get("original_hash") is None:
-            if carrier.delete_created_file:
-                return None
-            # Keep the shell rc: its explicit unsets override niri even though
-            # ``on`` created the file.
-            return carrier.render_off(text, context).encode("utf-8")
-        remove_region = not entry.get("original_existed", True)
-    else:
-        remove_region = False
-        if carrier.region_exists is not None and not carrier.region_exists(text):
-            return current
-    return carrier.render_off(text, context, remove_region=remove_region).encode(
-        "utf-8"
-    )
+    wanted = carrier.render(action, text, facts)
+    if wanted is None:
+        return None
+    return wanted.encode("utf-8")
 
 
 def _rendered_warning(carrier, wanted: bytes | None) -> str:
@@ -376,10 +380,11 @@ def build_plans(
     failures: list[tuple[str, str]] = []
     unstarted: list[str] = []
 
+    paths = Paths(context.home, context.config_home)
     for name in selected:
         carrier = get_carrier(name)
         try:
-            path = carrier.resolve(context)
+            path = carrier.resolve(paths)
             current = read_bytes(path)
             current_hash = hash_bytes(current)
             mode = file_mode(path)
@@ -402,17 +407,34 @@ def build_plans(
             if entry is not None:
                 original_existed = entry.get("original_existed", current is not None)
             else:
-                original_existed = _original_region_existed(carrier, current)
+                original_existed = current is not None
             try:
-                wanted = _target_bytes(carrier, entry, current, context, action)
+                if action is Action.RESTORE:
+                    wanted = _restore_bytes(name, entry)
+                    warning_text = _rendered_warning(carrier, wanted)
+                else:
+                    text = "" if current is None else current.decode("utf-8")
+                    facts = _render_facts(context, entry, current)
+                    if carrier.prepare is not None:
+                        facts = carrier.prepare(context, action, text, facts)
+                    if facts.region_existed is None:
+                        facts = replace(facts, region_existed=facts.file_existed)
+                    original_existed = bool(facts.region_existed)
+                    wanted = _target_bytes(carrier, current, action, text, facts)
+                    warning_text = _rendered_warning(carrier, wanted)
+                    if action is Action.ON and current is None and wanted is not None:
+                        if context.dry_run:
+                            context.info(
+                                f"{name}: {path} does not exist; it would be created"
+                            )
+                        else:
+                            context.info(f"{name}: {path} did not exist; creating it")
             except CarrierWarning as warning:
                 # The carrier cannot act right now. Leave the file alone and
                 # carry the reason in the plan, so --json and the TUI see it,
                 # not only the terminal.
                 wanted = current
                 warning_text = str(warning)
-            else:
-                warning_text = _rendered_warning(carrier, wanted)
             if warning_text and not context.json:
                 context.warn(f"{name}: {warning_text}")
         except UnicodeDecodeError as error:

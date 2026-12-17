@@ -21,6 +21,7 @@ from urllib.parse import urlsplit
 import carriers
 from carriers import get as get_carrier
 from carriers import names as carrier_names
+from carriers.model import Paths
 from proxy_common import (
     JSON_SCHEMA,
     NODE_FETCH_VALUE,
@@ -86,12 +87,6 @@ class Settings:
     # What the docker carrier writes: the host as seen from inside a container.
     # Empty means "derive it (bridge gateway) or reuse the endpoint".
     container_endpoint: str = ""
-
-
-@dataclass
-class StatusContext:
-    home: str
-    config_home: str
 
 
 def _known_carriers() -> set[str]:
@@ -285,12 +280,12 @@ def collect_status(check: bool = False, endpoint: str | None = None) -> dict:
     chosen = endpoint or settings.endpoint
     no_proxy = settings.no_proxy
     excluded = set(settings.exclude)
-    context = StatusContext(home=home_dir(), config_home=config_home())
+    paths = Paths(home_dir(), config_home())
     pending = _pending_reloads()
 
     rows = []
     for carrier in carriers.all_carriers():
-        path = carrier.resolve(context)
+        path = carrier.resolve(paths)
         state = carrier.read_state(path)
         note = (
             carrier.note_off
@@ -411,9 +406,9 @@ def env_document(endpoint: str, no_proxy: str) -> dict:
 
 
 def _shell_state() -> str:
-    context = StatusContext(home=home_dir(), config_home=config_home())
+    paths = Paths(home_dir(), config_home())
     carrier = get_carrier("shell")
-    return carrier.read_state(carrier.resolve(context))
+    return carrier.read_state(carrier.resolve(paths))
 
 
 def resolve_shell(requested: str | None) -> str:

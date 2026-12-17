@@ -8,6 +8,10 @@
 一个由本工具写入或还原的配置位置——整个文件，或文件里一个边界明确的受管区域——也是快照与冲突检测的最小单位。受管载体有六个：niri 的 `environment {}` 块、shell rc 片段、`~/.npmrc`、pnpm 的 `config.yaml`、`~/.ssh/config` 中 github.com 的主机块、`~/.docker/config.json` 中 `proxies.default` 的两个 URL 键。另有只读展示的 `docker-daemon`。
 _Avoid_: 代理面、通道、配置源、注入点
 
+**受管区域 (Managed Region)**:
+载体内部由本工具独占开关的那部分内容：整个文件、文件里的一个块（如 niri 的 `environment {}`、ssh 的 github.com 主机块）或一组键（如 npm 的三个键）。`off` 是删文件、删块还是保留文件，由受管区域在首次开关前是否存在决定。
+_Avoid_: 代理区块、受管片段
+
 **覆盖 (Override)**:
 载体之间的取值优先关系。交互式 shell 以 shell rc 载体为准，其余由 niri spawn 的进程以 `environment {}` 块为准；任一方为 `off` 时都要显式 `unset`，而不是靠"没设置"来假装关闭。
 _Avoid_: 优先级、继承规则

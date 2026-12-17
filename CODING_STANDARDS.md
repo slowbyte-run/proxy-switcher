@@ -62,13 +62,14 @@ tests encode the current behaviour, not the reasoning.
 These have a check, and the check does not cover the whole rule. Read them
 yourself when a diff touches the area.
 
-- **`off` never creates a carrier that was not there.** `delete_created_file`
-  defaults to `True` and removes a file `on` created; `shell.py` is the single
-  exception (`delete_created_file=False`) because its explicit `unset` lines are
-  what override the niri block, so that file must stay. `tests/pnpm.bats` and
-  `tests/ssh.bats` each cover the removal half for their carrier. When a new
-  carrier arrives this is a decision to make deliberately, not a default to
-  inherit.
+- **`off` never creates a carrier that was not there.** Each carrier's
+  `render(Action.OFF, ...)` owns whether `off` removes a file or block that
+  `on` created (niri, ssh, npm, pnpm) or keeps the file (shell, docker). Shell
+  keeps it because its explicit `unset` lines are what override the niri block;
+  docker never deletes `config.json` because `auths` may live there.
+  `tests/pnpm.bats` and `tests/ssh.bats` each cover the removal half for their
+  carrier. When a new carrier arrives this is a decision to make deliberately in
+  its `render`, not a default to inherit. See ADR 0010.
 - **`NODE_USE_ENV_PROXY` is an enabler, not a value.** `on` writes it to both env
   carriers; `off` removes it from the niri block but must not unset it in the
   shell snippet, because that would clobber a line the user wrote by hand.
@@ -94,8 +95,11 @@ and when the number moves without the snapshot. What it cannot judge:
 
 ## Architectural boundaries a reviewer should hold
 
-- A carrier resolves a path, renders bytes, and may declare `check_rendered`.
-  It knows nothing about snapshots, conflicts, atomic writes or the manifest —
+- A carrier resolves a path, prepares its facts, and renders bytes for a
+  switch action — including the decision of what `off` means for its managed
+  region — and may declare `check_rendered`. `render` is a pure text transform:
+  facts come from `RenderFacts`, external facts from `prepare` (ADR 0010). It
+  knows nothing about snapshots, conflicts, atomic writes or the manifest —
   those live in `proxy_engine.py`. A carrier importing `json`, `hashlib`, or the
   state directory is a boundary break even if it works.
 - `proxy_cli.py` owns every argument and every line of usage text. A `--flag`

@@ -12,8 +12,9 @@ from __future__ import annotations
 
 import os
 import re
+from dataclasses import replace
 
-from proxy_common import line_ending
+from proxy_common import Action, line_ending
 
 from .model import Carrier
 
@@ -31,8 +32,8 @@ _LINE_RE = re.compile(
 )
 
 
-def resolve(context) -> str:
-    return os.path.join(context.config_home, "pnpm", "config.yaml")
+def resolve(paths) -> str:
+    return os.path.join(paths.config_home, "pnpm", "config.yaml")
 
 
 def _unquote_key(token: str) -> str:
@@ -229,18 +230,24 @@ def _remove_keys(text: str, keys: tuple[str, ...]) -> str:
     return "".join(kept)
 
 
-def render_on(text: str, context) -> str:
-    return _set_keys(
-        text,
-        {
-            "httpProxy": context.endpoint,
-            "httpsProxy": context.endpoint,
-            "noProxy": context.no_proxy,
-        },
-    )
+def prepare(context, action, text, facts):
+    if facts.region_existed is None:
+        return replace(facts, region_existed=region_exists(text))
+    return facts
 
 
-def render_off(text: str, context, remove_region: bool = False) -> str:
+def render(action, text, facts):
+    if action is Action.ON:
+        return _set_keys(
+            text,
+            {
+                "httpProxy": facts.endpoint,
+                "httpsProxy": facts.endpoint,
+                "noProxy": facts.no_proxy,
+            },
+        )
+    if not facts.file_existed:
+        return None
     return _remove_keys(text, KEY_NAMES)
 
 
@@ -251,7 +258,6 @@ CARRIER = Carrier(
     note="",
     resolve=resolve,
     read_state=read_state,
-    render_on=render_on,
-    render_off=render_off,
-    region_exists=region_exists,
+    render=render,
+    prepare=prepare,
 )
